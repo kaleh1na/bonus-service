@@ -66,3 +66,62 @@ def test_a4_refund_can_make_balance_negative(
         "refund-o1", "o1", "u1", "refund", Decimal("100")
     )
     assert len(memory_repository.list_operations("u1")) == 3
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_amount", "expected_balance", "first_status"),
+    [
+        ("topup", 70, 170, 201),
+        ("withdrawals", 300, 200, 201),
+        ("refunds", 100, -100, 200),
+    ],
+)
+def test_a6_replays_success_without_changing_balance_or_operations(
+    api_client: TestClient,
+    memory_repository: InMemoryRepository,
+    fake_order_client: FakeOrderClient,
+    path: str,
+    expected_amount: int,
+    expected_balance: int,
+    first_status: int,
+) -> None:
+    request: dict[str, str | int] = {"operationId": "op1", "orderId": "o1"}
+    if path == "topup":
+        initial = Operation("seed", "seed-order", "u1", "topup", Decimal("100"))
+        order = Order("o1", "u1", Decimal("2000"), Decimal("600"), "PAID")
+    elif path == "withdrawals":
+        initial = Operation("seed", "seed-order", "u1", "topup", Decimal("500"))
+        order = Order("o1", "u1", Decimal("1000"), Decimal("0"), "CREATED")
+        request["amount"] = 300
+    else:
+        initial = Operation("seed", "o1", "u1", "topup", Decimal("100"))
+        order = Order("o1", "u1", Decimal("2000"), Decimal("0"), "RETURNED")
+
+    memory_repository.save_operation(initial, initial.amount)
+    if path == "refunds":
+        spent = Operation("spent", "o2", "u1", "withdrawal", Decimal("100"))
+        memory_repository.save_operation(spent, Decimal("0"))
+    fake_order_client.orders["o1"] = order
+    url = f"/bonuses/{path}"
+    expected = {
+        "operationId": "op1",
+        "orderId": "o1",
+        "amount": expected_amount,
+        "balance": expected_balance,
+    }
+
+    first_response = api_client.post(url, json=request)
+
+    assert first_response.status_code == first_status
+    assert first_response.json() == expected
+    assert memory_repository.get_operation("op1") is not None
+    operations_before_repeat = memory_repository.operations.copy()
+
+    repeated = api_client.post(url, json=request)
+    balance = api_client.get("/users/u1/balance")
+
+    assert repeated.status_code == 200
+    assert repeated.json() == expected
+    assert balance.status_code == 200
+    assert balance.json() == {"userId": "u1", "balance": expected_balance}
+    assert memory_repository.operations == operations_before_repeat
