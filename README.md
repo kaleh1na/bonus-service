@@ -4,5 +4,5 @@
 | --- | --- |
 | [kaleh1na](https://github.com/kaleh1na) | Алехина Ксения |
 |  | Алексеев Георгий |
-|  | Атаманюк Вячеслав |
+| [Vyacheslav Atamanyuk](https://github.com/VyacheslavAtamanyuk) | Атаманюк Вячеслав |
 | [souffl](https://github.com/souffl)  | Берендюгина Екатерина |
