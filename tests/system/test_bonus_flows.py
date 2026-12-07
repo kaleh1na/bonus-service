@@ -1,11 +1,11 @@
-import httpx
+from fastapi.testclient import TestClient
 
 from tests.helpers.order_service_stub import OrderServiceStub
 from tests.helpers.orders import order_data
 
 
 def test_s3_refund_blocks_spending_until_negative_balance_is_repaid(
-    system_client: httpx.Client,
+    system_client: TestClient,
     order_service: OrderServiceStub,
 ) -> None:
     order_service.set_order("o1", order_data())
