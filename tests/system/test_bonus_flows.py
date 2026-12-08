@@ -3,8 +3,10 @@ from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from bonus_service.app import create_app
 from tests.helpers.order_service_stub import OrderServiceStub
 from tests.helpers.orders import order_data
 
@@ -155,3 +157,112 @@ def test_s3_refund_blocks_spending_until_negative_balance_is_repaid(
     balance = system_client.get("/users/u1/balance")
     assert balance.status_code == 200
     assert balance.json() == {"userId": "u1", "balance": 15}
+
+
+@pytest.mark.parametrize(
+    ("path", "order_id", "status_code", "error_code"),
+    [
+        ("topup", "created", 422, "ORDER_NOT_PAID"),
+        ("refunds", "paid", 422, "ORDER_NOT_RETURNED"),
+        ("topup", "missing", 404, "ORDER_NOT_FOUND"),
+    ],
+)
+def test_s4_rejects_order_state_or_missing_order_without_changes(
+    system_client: TestClient,
+    order_service: OrderServiceStub,
+    storage_path: Path,
+    path: str,
+    order_id: str,
+    status_code: int,
+    error_code: str,
+) -> None:
+    seed_balance(storage_path, 100)
+    order_service.set_order("created", order_data("created", status="CREATED"))
+    order_service.set_order("paid", order_data("paid"))
+
+    rejected = system_client.post(
+        f"/bonuses/{path}", json={"operationId": "op1", "orderId": order_id}
+    )
+
+    assert rejected.status_code == status_code
+    assert rejected.json()["code"] == error_code
+    assert system_client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 100}
+    assert stored_operations(storage_path) == []
+
+
+def test_s5_replays_completed_operations_after_restart(
+    order_service: OrderServiceStub, storage_path: Path
+) -> None:
+    order_service.set_order("o1", order_data(bonus_paid=600))
+    order_service.set_order("o2", order_data("o2", total_amount=1000, status="CREATED"))
+    topup = {"operationId": "topup-o1", "orderId": "o1"}
+    withdrawal = {"operationId": "withdraw-o2", "orderId": "o2", "amount": 300}
+    refund = {"operationId": "refund-o1", "orderId": "o1"}
+    app_options = {"storage_path": storage_path, "order_service_url": order_service.base_url}
+
+    with TestClient(create_app(**app_options)) as client:
+        seed_balance(storage_path, 500)
+        response = client.post("/bonuses/topup", json=topup)
+        assert response.status_code == 201
+        assert response.json()["balance"] == 570
+        response = client.post("/bonuses/withdrawals", json=withdrawal)
+        assert response.status_code == 201
+        assert response.json()["balance"] == 270
+        order_service.set_order("o1", order_data(bonus_paid=600, status="RETURNED"))
+        response = client.post("/bonuses/refunds", json=refund)
+        assert response.status_code == 200
+        assert response.json()["balance"] == 200
+
+    expected_operations = [
+        ("refund-o1", "o1", "refund", Decimal("70")),
+        ("topup-o1", "o1", "topup", Decimal("70")),
+        ("withdraw-o2", "o2", "withdrawal", Decimal("300")),
+    ]
+    assert stored_operations(storage_path) == expected_operations
+
+    with TestClient(create_app(**app_options)) as client:
+        for path, request in [("topup", topup), ("withdrawals", withdrawal), ("refunds", refund)]:
+            repeated = client.post(f"/bonuses/{path}", json=request)
+            assert repeated.status_code == 200
+            assert repeated.json()["operationId"] == request["operationId"]
+        assert client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 200}
+    assert stored_operations(storage_path) == expected_operations
+
+
+def test_s6_retries_failed_order_request_with_same_operation_id(
+    system_client: TestClient, order_service: OrderServiceStub, storage_path: Path
+) -> None:
+    seed_balance(storage_path, 100)
+    request = {"operationId": "topup-o1", "orderId": "o1"}
+    order_service.set_order("o1", {}, status_code=500)
+
+    failed = system_client.post("/bonuses/topup", json=request)
+
+    assert failed.status_code == 503
+    assert failed.json()["code"] == "ORDER_UNAVAILABLE"
+    assert system_client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 100}
+    assert stored_operations(storage_path) == []
+
+    order_service.set_order("o1", order_data())
+    recovered = system_client.post("/bonuses/topup", json=request)
+    repeated = system_client.post("/bonuses/topup", json=request)
+
+    assert recovered.status_code == 201
+    assert recovered.json()["balance"] == 200
+    assert repeated.status_code == 200
+    assert repeated.json() == recovered.json()
+    assert system_client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 200}
+    assert stored_operations(storage_path) == [("topup-o1", "o1", "topup", Decimal("100"))]
+
+
+def seed_balance(storage_path: Path, balance: int) -> None:
+    with closing(sqlite3.connect(storage_path)) as database, database:
+        database.execute("INSERT INTO balances (user_id, balance) VALUES (?, ?)", ("u1", balance))
+
+
+def stored_operations(storage_path: Path) -> list[tuple[str, str, str, Decimal]]:
+    with closing(sqlite3.connect(storage_path)) as database:
+        rows = database.execute(
+            "SELECT operation_id, order_id, kind, amount FROM operations ORDER BY operation_id"
+        ).fetchall()
+    return [(operation_id, order_id, kind, Decimal(amount)) for operation_id, order_id, kind, amount in rows]
