@@ -3,9 +3,9 @@ from collections.abc import Iterator
 from contextlib import AbstractContextManager, closing, contextmanager
 from decimal import Decimal
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 
-from bonus_service.models import Operation
+from bonus_service.models import Operation, OperationKind
 
 
 class BonusRepository(Protocol):
@@ -19,7 +19,9 @@ class BonusRepository(Protocol):
 
 
 class RepositoryAccess(Protocol):
-    def __call__(self, *, write: bool = False) -> AbstractContextManager[BonusRepository]: ...
+    def __call__(
+        self, *, write: bool = False
+    ) -> AbstractContextManager[BonusRepository]: ...
 
 
 class SQLiteStorage:
@@ -80,8 +82,13 @@ class SQLiteRepository:
         self.database.execute(
             """INSERT INTO operations (operation_id, order_id, user_id, kind, amount)
                VALUES (?, ?, ?, ?, ?)""",
-            (operation.operation_id, operation.order_id, operation.user_id,
-             operation.kind, str(operation.amount)),
+            (
+                operation.operation_id,
+                operation.order_id,
+                operation.user_id,
+                operation.kind,
+                str(operation.amount),
+            ),
         )
         self.database.execute(
             """INSERT INTO balances (user_id, balance) VALUES (?, ?)
@@ -90,6 +97,6 @@ class SQLiteRepository:
         )
 
 
-def read_operation(row: tuple) -> Operation:
+def read_operation(row: tuple[str, str, str, str, str]) -> Operation:
     operation_id, order_id, user_id, kind, amount = row
-    return Operation(operation_id, order_id, user_id, kind, Decimal(amount))
+    return Operation(operation_id, order_id, user_id, cast(OperationKind, kind), Decimal(amount))

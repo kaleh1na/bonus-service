@@ -22,8 +22,15 @@ class OrderClient:
     def get_order(self, order_id: str) -> Order:
         url = f"{self.base_url}/orders/{quote(order_id, safe='')}"
         try:
+            payload = self._request_order(url)
+        except (OSError, HTTPException) as error:
+            raise BonusError("ORDER_UNAVAILABLE") from error
+        return parse_order(payload, order_id)
+
+    def _request_order(self, url: str) -> dict[str, object]:
+        try:
             with urlopen(url, timeout=self.timeout) as response:
-                payload = read_json(response.read())
+                return read_json(response.read())
         except HTTPError as error:
             with error:
                 if error.code == 404:
@@ -32,21 +39,21 @@ class OrderClient:
                         raise OrderContractError("code") from error
                     raise BonusError("ORDER_NOT_FOUND") from error
             raise BonusError("ORDER_UNAVAILABLE") from error
-        except (OSError, HTTPException) as error:
-            raise BonusError("ORDER_UNAVAILABLE") from error
 
-        returned_id = read_string(payload, "orderId")
-        if returned_id != order_id:
-            raise OrderContractError("orderId")
-        user_id = read_string(payload, "userId")
-        total_amount = read_amount(payload, "totalAmount")
-        bonus_paid = read_amount(payload, "bonusPaid")
-        if bonus_paid > total_amount:
-            raise OrderContractError("bonusPaid")
-        status = read_string(payload, "status")
-        if status not in {"CREATED", "PAID", "RETURNED"}:
-            raise OrderContractError("status")
-        return Order(returned_id, user_id, total_amount, bonus_paid, status)
+
+def parse_order(payload: dict[str, object], order_id: str) -> Order:
+    returned_id = read_string(payload, "orderId")
+    if returned_id != order_id:
+        raise OrderContractError("orderId")
+    user_id = read_string(payload, "userId")
+    total_amount = read_amount(payload, "totalAmount")
+    bonus_paid = read_amount(payload, "bonusPaid")
+    if bonus_paid > total_amount:
+        raise OrderContractError("bonusPaid")
+    status = read_string(payload, "status")
+    if status not in {"CREATED", "PAID", "RETURNED"}:
+        raise OrderContractError("status")
+    return Order(returned_id, user_id, total_amount, bonus_paid, status)
 
 
 def read_json(body: bytes) -> dict[str, object]:

@@ -38,6 +38,7 @@ class BonusService:
 
         order = self.order_client.get_order(order_id)
 
+        # Another request may have completed the operation during the HTTP call.
         with self.repository(write=True) as repository:
             existing = repository.get_operation(operation_id)
             if existing is not None:
@@ -45,16 +46,19 @@ class BonusService:
 
             before = repository.get_balance(order.user_id)
             history = [
-                operation for operation in repository.list_operations(order.user_id)
+                operation
+                for operation in repository.list_operations(order.user_id)
                 if operation.order_id == order_id
             ]
+            topup = next((operation for operation in history if operation.kind == "topup"), None)
+            refund = next((operation for operation in history if operation.kind == "refund"), None)
             if kind in {"topup", "refund"}:
-                previous = next((operation for operation in history if operation.kind == kind), None)
+                previous = topup if kind == "topup" else refund
                 if previous is not None:
                     return replay(repository, previous)
 
             if kind == "topup":
-                if order.status != "PAID":
+                if order.status != "PAID" or refund is not None:
                     raise BonusError("ORDER_NOT_PAID")
                 amount = calculate_topup(order.total_amount, order.bonus_paid)
                 after = before + amount
@@ -64,17 +68,16 @@ class BonusService:
                     Decimal(0),
                 )
                 validate_withdrawal(
-                    balance=before, total_amount=order.total_amount,
-                    amount=amount, withdrawn=withdrawn,
+                    balance=before,
+                    total_amount=order.total_amount,
+                    amount=amount,
+                    withdrawn=withdrawn,
                 )
                 after = before - amount
             else:
                 if order.status != "RETURNED":
                     raise BonusError("ORDER_NOT_RETURNED")
-                amount = next(
-                    (operation.amount for operation in history if operation.kind == "topup"),
-                    Decimal(0),
-                )
+                amount = topup.amount if topup is not None else Decimal(0)
                 after = before - amount
 
             operation = Operation(operation_id, order_id, order.user_id, kind, amount)

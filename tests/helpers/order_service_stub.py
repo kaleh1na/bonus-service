@@ -1,29 +1,34 @@
 import json
+from contextlib import suppress
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from time import sleep
 from types import TracebackType
 from typing import Self
 
 
 class OrderServiceStub:
     def __init__(self) -> None:
-        self.responses: dict[str, tuple[int, dict[str, object]]] = {}
+        self.responses: dict[str, tuple[int, dict[str, object], float]] = {}
         self.requests: list[tuple[str, str]] = []
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 stub.requests.append(("GET", self.path))
-                status_code, payload = stub.responses.get(
-                    self.path, (404, {"code": "ORDER_NOT_FOUND"})
+                status_code, payload, delay = stub.responses.get(
+                    self.path, (404, {"code": "ORDER_NOT_FOUND"}, 0)
                 )
                 body = json.dumps(payload).encode()
                 self.send_response(status_code)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if delay:
+                    sleep(delay)
+                with suppress(BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    self.wfile.write(body)
 
             def log_message(self, message: str, *args: object) -> None:
                 return
@@ -40,9 +45,14 @@ class OrderServiceStub:
         return f"http://127.0.0.1:{self.server.server_port}"
 
     def set_order(
-        self, order_id: str, payload: dict[str, object], status_code: int = 200
+        self,
+        order_id: str,
+        payload: dict[str, object],
+        status_code: int = 200,
+        *,
+        delay: float = 0,
     ) -> None:
-        self.responses[f"/orders/{order_id}"] = (status_code, deepcopy(payload))
+        self.responses[f"/orders/{order_id}"] = (status_code, deepcopy(payload), delay)
 
     def __enter__(self) -> Self:
         self.thread.start()

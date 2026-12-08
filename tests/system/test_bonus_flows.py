@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from bonus_service.app import create_app
+from bonus_service.order_client import OrderClient
 from tests.helpers.order_service_stub import OrderServiceStub
 from tests.helpers.orders import order_data
 
@@ -229,29 +230,34 @@ def test_s5_replays_completed_operations_after_restart(
     assert stored_operations(storage_path) == expected_operations
 
 
+@pytest.mark.parametrize(
+    ("status_code", "delay"), [(500, 0), (200, 1)], ids=["http-500", "timeout"]
+)
 def test_s6_retries_failed_order_request_with_same_operation_id(
-    system_client: TestClient, order_service: OrderServiceStub, storage_path: Path
+    order_service: OrderServiceStub, storage_path: Path, status_code: int, delay: float
 ) -> None:
-    seed_balance(storage_path, 100)
     request = {"operationId": "topup-o1", "orderId": "o1"}
-    order_service.set_order("o1", {}, status_code=500)
+    order_service.set_order("o1", order_data(), status_code=status_code, delay=delay)
+    gateway = OrderClient(order_service.base_url, timeout=0.5)
+    app = create_app(storage_path=storage_path, order_client=gateway)
 
-    failed = system_client.post("/bonuses/topup", json=request)
+    with TestClient(app) as client:
+        seed_balance(storage_path, 100)
+        failed = client.post("/bonuses/topup", json=request)
+        assert failed.status_code == 503
+        assert failed.json()["code"] == "ORDER_UNAVAILABLE"
+        assert client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 100}
+        assert stored_operations(storage_path) == []
 
-    assert failed.status_code == 503
-    assert failed.json()["code"] == "ORDER_UNAVAILABLE"
-    assert system_client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 100}
-    assert stored_operations(storage_path) == []
-
-    order_service.set_order("o1", order_data())
-    recovered = system_client.post("/bonuses/topup", json=request)
-    repeated = system_client.post("/bonuses/topup", json=request)
+        order_service.set_order("o1", order_data())
+        recovered = client.post("/bonuses/topup", json=request)
+        repeated = client.post("/bonuses/topup", json=request)
+        assert client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 200}
 
     assert recovered.status_code == 201
     assert recovered.json()["balance"] == 200
     assert repeated.status_code == 200
     assert repeated.json() == recovered.json()
-    assert system_client.get("/users/u1/balance").json() == {"userId": "u1", "balance": 200}
     assert stored_operations(storage_path) == [("topup-o1", "o1", "topup", Decimal("100"))]
 
 
