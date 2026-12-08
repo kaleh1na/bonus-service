@@ -65,6 +65,34 @@ def test_a2_tops_up_only_for_cash_part_of_paid_order(
     assert fake_order_client.requests == ["o1"]
 
 
+def test_a3_withdraws_bonuses_and_saves_operation(
+    api_client: TestClient,
+    memory_repository: InMemoryRepository,
+    fake_order_client: FakeOrderClient,
+) -> None:
+    memory_repository.save_operation(
+        Operation("seed", "seed-order", "u1", "topup", Decimal("500")),
+        Decimal("500"),
+    )
+    fake_order_client.orders["o2"] = Order(
+        "o2", "u1", Decimal("1000"), Decimal("0"), "CREATED"
+    )
+
+    response = api_client.post(
+        "/bonuses/withdrawals",
+        json={"operationId": "withdraw-o2", "orderId": "o2", "amount": 300},
+    )
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "operationId": "withdraw-o2", "orderId": "o2", "amount": 300, "balance": 200
+    }
+    assert memory_repository.get_balance("u1") == Decimal("200")
+    assert memory_repository.get_operation("withdraw-o2") == Operation(
+        "withdraw-o2", "o2", "u1", "withdrawal", Decimal("300")
+    )
+
+
 def test_a4_refund_can_make_balance_negative(
     api_client: TestClient,
     memory_repository: InMemoryRepository,
@@ -98,6 +126,51 @@ def test_a4_refund_can_make_balance_negative(
         "refund-o1", "o1", "u1", "refund", Decimal("100")
     )
     assert len(memory_repository.list_operations("u1")) == 3
+
+
+@pytest.mark.parametrize(
+    ("balance", "withdrawn", "amount", "code"),
+    [
+        (500, 0, 301, "LIMIT_EXCEEDED"),
+        (100, 0, 101, "INSUFFICIENT_BALANCE"),
+        (500, 0, 0, "INVALID_AMOUNT"),
+        (500, 0, -10, "INVALID_AMOUNT"),
+        (500, 200, 101, "LIMIT_EXCEEDED"),
+    ],
+)
+def test_a5_rejects_invalid_withdrawal_without_writing(
+    api_client: TestClient,
+    memory_repository: InMemoryRepository,
+    fake_order_client: FakeOrderClient,
+    balance: int,
+    withdrawn: int,
+    amount: int,
+    code: str,
+) -> None:
+    memory_repository.save_operation(
+        Operation("seed", "seed-order", "u1", "topup", Decimal(balance + withdrawn)),
+        Decimal(balance + withdrawn),
+    )
+    if withdrawn:
+        memory_repository.save_operation(
+            Operation("previous", "o2", "u1", "withdrawal", Decimal(withdrawn)),
+            Decimal(balance),
+        )
+    fake_order_client.orders["o2"] = Order(
+        "o2", "u1", Decimal("1000"), Decimal("0"), "CREATED"
+    )
+    original_balances = memory_repository.balances.copy()
+    original_operations = memory_repository.operations.copy()
+
+    response = api_client.post(
+        "/bonuses/withdrawals",
+        json={"operationId": "withdraw-o2", "orderId": "o2", "amount": amount},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["code"] == code
+    assert memory_repository.balances == original_balances
+    assert memory_repository.operations == original_operations
 
 
 @pytest.mark.parametrize(

@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from bonus_service.errors import OrderContractError
+from bonus_service.errors import BonusError, OrderContractError
 from bonus_service.models import Order
 from bonus_service.order_client import OrderClient
 from tests.helpers.order_service_stub import OrderServiceStub
@@ -50,6 +50,27 @@ def test_c3_reads_returned_status(
 
     assert order == Order("o1", "u1", Decimal("2000"), Decimal("600"), "RETURNED")
     assert order_service.requests == [("GET", "/orders/o1")]
+
+
+def test_c4_reads_created_order(
+    order_service: OrderServiceStub, order_client: OrderClient
+) -> None:
+    order_service.set_order("o3", order_data("o3", total_amount=1000, status="CREATED"))
+
+    assert order_client.get_order("o3") == Order(
+        "o3", "u1", Decimal("1000"), Decimal("0"), "CREATED"
+    )
+    assert order_service.requests == [("GET", "/orders/o3")]
+
+
+def test_c5_reports_order_not_found(
+    order_service: OrderServiceStub, order_client: OrderClient
+) -> None:
+    with pytest.raises(BonusError) as error:
+        order_client.get_order("o9")
+
+    assert error.value.code == "ORDER_NOT_FOUND"
+    assert order_service.requests == [("GET", "/orders/o9")]
 
 
 @pytest.mark.parametrize(

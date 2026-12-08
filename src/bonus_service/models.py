@@ -2,6 +2,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
+OperationKind = Literal["topup", "withdrawal", "refund"]
+
 
 @dataclass(frozen=True)
 class Order:
@@ -17,5 +19,5 @@ class Operation:
     operation_id: str
     order_id: str
     user_id: str
-    kind: Literal["topup", "withdrawal", "refund"]
+    kind: OperationKind
     amount: Decimal
