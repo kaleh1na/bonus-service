@@ -33,6 +33,38 @@ def test_a1_returns_balance_without_changing_data(
     assert fake_order_client.requests == []
 
 
+def test_a2_tops_up_only_for_cash_part_of_paid_order(
+    api_client: TestClient,
+    memory_repository: InMemoryRepository,
+    fake_order_client: FakeOrderClient,
+) -> None:
+    memory_repository.save_operation(
+        Operation("seed", "seed-order", "u1", "topup", Decimal("100")),
+        Decimal("100"),
+    )
+    fake_order_client.orders["o1"] = Order(
+        "o1", "u1", Decimal("2000"), Decimal("600"), "PAID"
+    )
+
+    response = api_client.post(
+        "/bonuses/topup", json={"operationId": "topup-o1", "orderId": "o1"}
+    )
+
+    assert response.status_code == 201
+    assert response.json() == {
+        "operationId": "topup-o1",
+        "orderId": "o1",
+        "amount": 70,
+        "balance": 170,
+    }
+    assert memory_repository.get_balance("u1") == Decimal("170")
+    assert memory_repository.get_operation("topup-o1") == Operation(
+        "topup-o1", "o1", "u1", "topup", Decimal("70")
+    )
+    assert len(memory_repository.list_operations("u1")) == 2
+    assert fake_order_client.requests == ["o1"]
+
+
 def test_a4_refund_can_make_balance_negative(
     api_client: TestClient,
     memory_repository: InMemoryRepository,

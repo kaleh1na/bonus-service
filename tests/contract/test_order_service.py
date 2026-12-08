@@ -1,9 +1,55 @@
+from decimal import Decimal
+
 import pytest
 
 from bonus_service.errors import OrderContractError
+from bonus_service.models import Order
 from bonus_service.order_client import OrderClient
 from tests.helpers.order_service_stub import OrderServiceStub
 from tests.helpers.orders import order_data
+
+
+def test_c1_reads_paid_order_with_bonus_part(
+    order_service: OrderServiceStub,
+    order_client: OrderClient,
+    order_payload: dict[str, object],
+) -> None:
+    order_service.set_order("o1", order_payload)
+
+    order = order_client.get_order("o1")
+
+    assert order == Order("o1", "u1", Decimal("2000"), Decimal("600"), "PAID")
+    assert isinstance(order.total_amount, Decimal)
+    assert isinstance(order.bonus_paid, Decimal)
+    assert order_service.requests == [("GET", "/orders/o1")]
+
+
+def test_c2_reads_zero_bonus_paid_as_number(
+    order_service: OrderServiceStub, order_client: OrderClient
+) -> None:
+    order_service.set_order("o2", order_data("o2", total_amount=1000))
+
+    order = order_client.get_order("o2")
+
+    assert order.bonus_paid is not None
+    assert isinstance(order.bonus_paid, Decimal)
+    assert order.bonus_paid == Decimal("0")
+    assert order.total_amount == Decimal("1000")
+    assert order_service.requests == [("GET", "/orders/o2")]
+
+
+def test_c3_reads_returned_status(
+    order_service: OrderServiceStub,
+    order_client: OrderClient,
+    order_payload: dict[str, object],
+) -> None:
+    order_payload["status"] = "RETURNED"
+    order_service.set_order("o1", order_payload)
+
+    order = order_client.get_order("o1")
+
+    assert order == Order("o1", "u1", Decimal("2000"), Decimal("600"), "RETURNED")
+    assert order_service.requests == [("GET", "/orders/o1")]
 
 
 @pytest.mark.parametrize(
